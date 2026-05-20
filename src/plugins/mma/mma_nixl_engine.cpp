@@ -59,6 +59,10 @@ nixlMmaEngine::~nixlMmaEngine() {
 nixl_status_t nixlMmaEngine::registerMem(const nixlBlobDesc& mem,
                                           const nixl_mem_t& nixl_mem,
                                           nixlBackendMD*& out) {
+    MMA_LOG_INFO("registerMem: addr=%p, len=%zu, devId=%lu, mem_type=%d, metaInfo='%s'",
+                 (void*)mem.addr, mem.len, (unsigned long)mem.devId, (int)nixl_mem,
+                 std::string(mem.metaInfo).c_str());
+
     auto* md = new nixlMmaBackendMD(true);
     md->ptr = reinterpret_cast<void*>(mem.addr);
     md->size = mem.len;
@@ -74,25 +78,38 @@ nixl_status_t nixlMmaEngine::registerMem(const nixlBlobDesc& mem,
             return NIXL_ERR_BACKEND;
         }
     } else if (nixl_mem == DRAM_SEG) {
-        // Host memory: check if in shared pool
+        // Host memory: determine shm_offset
         md->gpu_id = -1;
-        void* pool = client_.get_shm_pool();
-        size_t pool_size = client_.get_shm_pool_size();
 
-        if (pool && md->ptr >= pool &&
-            static_cast<char*>(md->ptr) + md->size <=
-                static_cast<char*>(pool) + pool_size) {
-            md->shm_offset = static_cast<char*>(md->ptr) - static_cast<char*>(pool);
+        // 优先从 metaInfo 读取 shm_offset（跨进程 mmap 地址不同，无法靠地址比较）
+        std::string meta(mem.metaInfo);
+        if (meta.find("shm_offset=") == 0) {
+            md->shm_offset = std::stoull(meta.substr(11));
+            MMA_LOG_INFO("registerMem DRAM: using shm_offset=%zu from metaInfo", md->shm_offset);
         } else {
-            md->shm_offset = 0;
-            MMA_LOG_WARN("host memory not in shared pool");
+            // fallback: 尝试地址比较（同进程场景）
+            void* pool = client_.get_shm_pool();
+            size_t pool_size = client_.get_shm_pool_size();
+
+            if (pool && md->ptr >= pool &&
+                static_cast<char*>(md->ptr) + md->size <=
+                    static_cast<char*>(pool) + pool_size) {
+                md->shm_offset = static_cast<char*>(md->ptr) - static_cast<char*>(pool);
+            } else {
+                md->shm_offset = 0;
+                MMA_LOG_WARN("host memory not in shared pool and no shm_offset in metaInfo");
+                delete md;
+                return NIXL_ERR_BACKEND;
+            }
         }
     } else {
+        MMA_LOG_ERROR("unsupported mem_type=%d", (int)nixl_mem);
         delete md;
         return NIXL_ERR_NOT_SUPPORTED;
     }
 
     out = md;
+    MMA_LOG_INFO("registerMem: SUCCESS, out=%p", (void*)out);
     return NIXL_SUCCESS;
 }
 
