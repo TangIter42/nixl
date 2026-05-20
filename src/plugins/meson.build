@@ -124,4 +124,8 @@ if enabled_plugins.get('GPUNETIO')
     endif
 endif
 
+if enabled_plugins.get('MMA', false)
+    subdir('mma')
+endif
+
 subdir('telemetry')
